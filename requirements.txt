@@ -4,4 +4,4 @@ httpx
 sentence-transformers
 scikit-learn
 jsonlines
-dspy
+openai
