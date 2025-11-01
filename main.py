@@ -13,21 +13,23 @@ import torch
 # Initialize FastAPI app
 app = FastAPI()
 
-# Load transformer model
-model = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')
+# Load transformer model (keep separate from any LLM model variable)
+sentence_model = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')
 
-# Load LLM
-CAMPUSAI_API_KEY = os.getenv("CAMPUSAI_API_KEY")
-if not CAMPUSAI_API_KEY:
+# Load LLM (don't overwrite `sentence_model`)
+dspy_api_key = os.getenv("CAMPUSAI_API_KEY")
+if not dspy_api_key:
     from dotenv import load_dotenv
     load_dotenv(os.path.expanduser("~/.env"))
-    CAMPUSAI_API_KEY = os.getenv("CAMPUSAI_API_KEY")
+    dspy_api_key = os.getenv("CAMPUSAI_API_KEY")
 
-
-model = "openai/" + os.getenv("CAMPUSAI_MODEL")
+campusai_model_name = os.getenv("CAMPUSAI_MODEL")
+if not campusai_model_name:
+    campusai_model_name = "gpt-3.5-turbo"
+llm_model = "openai/" + campusai_model_name
 api_url = os.getenv("CAMPUSAI_API_URL")
 
-lm = dspy.LM(api_key=CAMPUSAI_API_KEY, api_base=api_url, model=model)
+lm = dspy.LM(api_key=dspy_api_key, api_base=api_url, model=llm_model)
 dspy.configure(lm=lm)
 # ---------------------- DATA LOADING AND EMBEDDING ----------------------
 # Load courses
@@ -40,9 +42,9 @@ print("Loaded dtu_courses.jsonl with", len(courses), "courses. Starting embeddin
 total = len(courses)
 bar_length = 40
 for idx, course_code in enumerate(courses, start=1):
-    courses[course_code]["embedded_course"] = model.encode(
-        json.dumps(courses[course_code]), convert_to_tensor=True
-    )
+    # sentence_transformers.encode may return a numpy array; convert to torch tensor here
+    emb = sentence_model.encode(json.dumps(courses[course_code]))
+    courses[course_code]["embedded_course"] = torch.tensor(emb, dtype=torch.float)
     # simple CLI progress bar
     progress = idx / total
     filled = int(bar_length * progress)
@@ -59,7 +61,9 @@ def course_search(query: str, top_k: int, mode: str, alpha=0.5):
         alpha = 0.0
     
     # Compute dense similarities
-    query_embedding = model.encode(query.lower(), convert_to_tensor=True)
+    # encode query with the sentence transformer and convert to torch tensor
+    q_emb = sentence_model.encode(query.lower())
+    query_embedding = torch.tensor(q_emb, dtype=torch.float)
     similarities_dense = {}
 
     for course in courses:
@@ -77,7 +81,12 @@ def course_search(query: str, top_k: int, mode: str, alpha=0.5):
     ]
     # Compute sparse similarities
     vectorizer = TfidfVectorizer()
-    course_texts = [json.dumps(courses[course]) for course in courses]
+    # Exclude non-serializable fields (like tensors) when creating texts for TF-IDF.
+    course_texts = []
+    for course in courses:
+        # make a shallow copy without the embedding tensor
+        course_data = {k: v for k, v in courses[course].items() if k != "embedded_course"}
+        course_texts.append(json.dumps(course_data))
     tfidf_matrix = vectorizer.fit_transform(course_texts)
     query_tfidf = vectorizer.transform([query.lower()])
     similarities_sparse = (tfidf_matrix @ query_tfidf.T).toarray().flatten()
@@ -106,7 +115,7 @@ def course_search(query: str, top_k: int, mode: str, alpha=0.5):
 def search_courses(
     query: str = Query(...),
     top_k: int = Query(10),
-    mode: str = Query("dense", regex="^(dense|sparse|hybrid)$"),
+    mode: str = Query("hybrid", regex="^(dense|sparse|hybrid)$"),
 ):
     """
     Search for courses based on a free text query.
@@ -119,27 +128,24 @@ def search_courses(
 def search_courses(
     query: str = Query(...),
     top_k: int = Query(10),
-    mode: str = Query("dense", regex="^(dense|sparse|hybrid)$"),
+    mode: str = Query("hybrid", regex="^(dense|sparse|hybrid)$"),
 ):
-    PROMPT_TEMPLATE = ""
-    lm_response = lm.chat.completions.create(
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You are an expert educational advisor. "
-                    "Based on the provided course information, "
-                    "answer the user's query concisely and accurately."
-                ),
-            },
-            {
-                "role": "user",
-                "content": PROMPT_TEMPLATE.format(query=query),
-            },
-        ],
-        max_tokens=300,
-        temperature=0.2,
-    )
+
+    courses_found = course_search(query, top_k, mode)["results"]
+
+    PROMPT = f"""You are a helpful assistant for DTU courses.
+                Use the context below to answer the user's question.
+                If the answer is not present, say you don't know.
+                Question: {query}
+
+                Context:
+                {json.dumps(courses_found, indent=2)}
+
+                Answer:"""
+    
+    lm_response = lm(messages=[
+        {"role": "user", "content": PROMPT},
+    ])
     results = lm_response.choices[0].message["content"]
 
     return {
