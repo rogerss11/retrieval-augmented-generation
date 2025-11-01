@@ -28,6 +28,11 @@ client = OpenAI(
     base_url="https://campusai.compute.dtu.dk/api"
 )
 
+models = client.models.list()
+
+for m in models.data:
+    print(m.id)
+
 # ---------------------- DATA LOADING AND EMBEDDING ----------------------
 # Load courses
 with jsonlines.open("dtu_courses.jsonl", "r") as f:
@@ -65,7 +70,7 @@ else:
     print("\nCourses and objectives have been embedded and saved.")
 
 # Helper function to search courses
-def course_search(query: str, top_k: int, mode: str, alpha=0.5):
+def course_search(query: str, top_k: int, mode: str, alpha=0.2):
     if mode == "dense":
         alpha = 1.0
     elif mode == "sparse":
@@ -110,15 +115,12 @@ def course_search(query: str, top_k: int, mode: str, alpha=0.5):
             alpha * similarities_dense[course] + (1 - alpha) * sparse_dict[course]
         )
     sorted_combined = sorted(combined_similarities.items(), key=lambda x: x[1], reverse=True)
+    # Return the full course information for the top_k courses
     results = [
-        {"course_code": c, "title": courses[c]["title"], "score": s}
+        {**courses[c], "score": s}
         for c, s in sorted_combined[:top_k]
     ]
-    return {
-        "query": query,
-        "mode": mode,
-        "results": results,
-    }
+    return results
 
 # ---------------------- ROUTES ----------------------
 
@@ -133,7 +135,13 @@ def search_courses(
     Compare query embedding with titles and descriptions.
     Return top_k most similar courses.
     """
-    return course_search(query, top_k, mode)
+    top_courses_ddbb = course_search(query, top_k, mode)
+    # Return only the course code title and score 
+    results = [
+        {"course_code": course["course_code"], "title": course["title"], "score": course["score"]}
+        for course in top_courses_ddbb
+    ]
+    return {"query": query, "mode": mode, "results": results}
 
 @app.get("/v1/ask")
 def search_courses(
@@ -143,11 +151,16 @@ def search_courses(
 ):
     
     history = []
-    courses_found = course_search(query, top_k, mode)["results"]
+    courses_found = course_search(query, top_k, mode)
+    # Remove the embedding tensors from the context
+    for course in courses_found:
+        course.pop("embedded_course", None)
 
     PROMPT = f"""You are a helpful assistant for DTU courses.
                 Use the context below to answer the user's question.
                 If the answer is not present, say you don't know.
+                Try to keep the answer concise and to the point.
+
                 Question: {query}
 
                 Context:
@@ -157,16 +170,22 @@ def search_courses(
 
     history.append({"role": "user", "content": PROMPT})
     response = client.chat.completions.create(
-        model="gemma3:latest",
+        model="Gemma3",
         messages=history,
         stream=False  # explicitly disable streaming
         )
-    results = response.choices[0].message["content"]
+
+    results = response.choices[0].message.content
+    
+    courses_found_res = [
+        {"course_code": course["course_code"], "title": course["title"], "score": course["score"]}
+        for course in courses_found
+    ]
 
     return {
         "query": query,
-        "mode": mode,
-        "results": results,
+        "answer": results,
+        "retrieved_courses": courses_found_res,
     }
 
 
