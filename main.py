@@ -28,10 +28,10 @@ client = OpenAI(
     base_url="https://campusai.compute.dtu.dk/api"
 )
 
-models = client.models.list()
+# models = client.models.list()
 
-for m in models.data:
-    print(m.id)
+# for m in models.data:
+#     print(m.id)
 
 # ---------------------- DATA LOADING AND EMBEDDING ----------------------
 # Load courses
