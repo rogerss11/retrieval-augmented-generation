@@ -189,10 +189,10 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 Running the Docker
 ---
 ```docker
-docker build -t text-to-persons:latest .
+docker build -t retrieval-augmented-generation:latest .
 ```
 ```docker
-docker run --rm -p 8000:8000 --env-file ~/.env text-to-persons:latest
+docker run --rm -p 8000:8000 --env-file ~/.env retrieval-augmented-generation:latest
 ```
 Testing
 -------
